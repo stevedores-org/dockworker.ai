@@ -530,7 +530,7 @@ All AI agents operating in the Stevedores AI ecosystem MUST adhere to the **Vaul
 
 - AWS Account IDs (12-digit numbers like AWS_ACCOUNT_ID_PLACEHOLDER)
 - GCP Project IDs (e.g., GCP_PROJECT_ID_PLACEHOLDER)
-- Email addresses (except @dockworker.ai domains in docs)
+- Email addresses (except @stevedores.org domains in docs)
 - Phone numbers, SSNs, credit card numbers
 - Service account keys, API keys, OAuth tokens
 
@@ -654,6 +654,6 @@ When tasked with project maintenance or objective progression, follow this Algor
 
 ## **Official Contact Information (MANDATORY)**
 
-- **Official Email**: `contact@dockworker.ai` - This is the ONLY email address that should be published in any documentation, UI, or external communications.
+- **Official Email**: `community@stevedores.org` - This is the ONLY email address that should be published in any documentation, UI, or external communications.
 - **NEVER** publish any other email addresses (personal, team, or alternative domains).
 - This policy ensures consistent branding and proper routing of all external communications to Stevedores, Inc.

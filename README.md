@@ -352,5 +352,5 @@ For detailed policy, see [docs/DECLARATIVE_GITOPS_POLICY.md](docs/DECLARATIVE_GI
 
 ## **Official Contact Information**
 
-- **Contact**: `contact@dockworker.ai` - Official email for all external communications
-- **Policy**: Only publish `contact@dockworker.ai` in documentation and UI. Never publish personal or alternative email addresses.
+- **Contact**: `community@stevedores.org` - Official email for all external communications
+- **Policy**: Only publish `community@stevedores.org` in documentation and UI. Never publish personal or alternative email addresses.

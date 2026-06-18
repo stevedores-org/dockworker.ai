@@ -61,7 +61,7 @@ export const ContactForm: React.FC<ContactFormProps> = ({ onBack, onNavigatePriv
       setTimeout(onBack, 2000);
     } catch (error) {
       console.error('Failed to send message:', error);
-      toast.error('Failed to send message. Please try again or email us at support@dockworker.ai.');
+      toast.error('Failed to send message. Please try again or email us at community@stevedores.org.');
     } finally {
       setIsSubmitting(false);
     }

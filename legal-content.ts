@@ -317,7 +317,7 @@ Dockworker Release 4.0 treats container packaging as a cryptographic supply chai
 
 ## Reporting
 
-Report security issues responsibly to security@dockworker.ai. Do not file public GitHub issues for undisclosed vulnerabilities.
+Report security issues responsibly to community@stevedores.org. Do not file public GitHub issues for undisclosed vulnerabilities.
 `;
 
 export const APACHE_LICENSE_NOTICE = `Apache License
