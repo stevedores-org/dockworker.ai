@@ -31,3 +31,9 @@ scan.log
 
 # dockworker build staging (hybrid / apko engines)
 .dockworker/
+
+# VitePress
+.vitepress/dist
+.vitepress/cache
+.vitepress/dist-ssr
+
