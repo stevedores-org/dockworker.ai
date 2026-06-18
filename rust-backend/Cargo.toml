@@ -1,0 +1,68 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/dockworker-api",
+    "crates/dockworker-core",
+    "crates/dockworker-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+authors = ["Stevedores Community <team@dockworker.ai>"]
+license = "MIT"
+repository = "https://github.com/stevedores-org/dockworker.ai"
+
+[workspace.dependencies]
+# Async runtime
+tokio = { version = "1.43", features = ["rt-multi-thread", "macros", "net", "signal", "fs", "process", "io-util", "time"] }
+
+# Web framework
+axum = { version = "0.8", features = ["macros"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["cors", "trace", "compression-gzip"] }
+
+# Serialization
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "0.8"
+
+# Docker/OCI
+bollard = "0.18"
+
+# GitHub
+octocrab = "0.41"
+jsonwebtoken = "9.3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+
+# Observability
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+
+# Error handling
+thiserror = "2.0"
+anyhow = "1.0"
+
+# Utilities
+uuid = { version = "1.11", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+url = { version = "2.5", features = ["serde"] }
+regex = "1.11"
+once_cell = "1.20"
+glob = "0.3"
+
+# Testing
+tokio-test = "0.4"
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Faster release builds for CI / Nix hybrid compiles. Production tagged
+# releases can still use `[profile.release]` via flake override when needed.
+[profile.release-fast]
+inherits = "release"
+lto = "thin"
+codegen-units = 16

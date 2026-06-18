@@ -1,0 +1,176 @@
+# dockworker.toml - OCI Standard Configuration for Dockworker Frontend
+# No Dockerfile required - dockworker.ai builds OCI-compliant images
+
+[package]
+name = "dockworker-ai-frontend"
+version = "1.0.0"
+description = "Dockworker.ai Release 4.0 — marketing site + fleet packaging platform"
+runtime = "bun"
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# OCI Image Configuration
+# ═══════════════════════════════════════════════════════════════════════════════
+[oci]
+spec = "1.0"
+builder = "nix"
+base = "cgr.dev/chainguard/nginx:1.27"
+
+[oci.image]
+authors = ["stevedores-org <team@dockworker.ai>"]
+url = "https://github.com/stevedores-org/dockworker.ai"
+source = "https://github.com/stevedores-org/dockworker.ai"
+vendor = "stevedores-org"
+licenses = "MIT"
+title = "dockworker-ai-frontend"
+
+[oci.image.labels]
+"ai.stevedores.app" = "dockworker-ai-frontend"
+"ai.stevedores.runtime" = "bun"
+"ai.stevedores.team" = "platform"
+"ai.stevedores.component" = "frontend"
+
+[oci.config]
+user = "nonroot:nonroot"
+workdir = "/usr/share/nginx/html"
+entrypoint = ["/usr/sbin/nginx"]
+cmd = ["-g", "daemon off;"]
+expose = ["8080/tcp"]
+stop_signal = "SIGTERM"
+
+[oci.config.env]
+PORT = "8080"
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Build Configuration (Bun)
+# ═══════════════════════════════════════════════════════════════════════════════
+[build]
+runtime = "bun"
+install = "bun install --frozen-lockfile"
+build = "bun run build"
+typecheck = "bunx tsc --noEmit"
+lint = "bun run lint"
+
+[build.output]
+include = [
+  "dist/**",
+]
+exclude = [
+  "node_modules",
+  "src",
+  "*.md",
+  ".git",
+  ".env*",
+  "**/*.test.ts",
+  "**/*.spec.ts",
+  "Dockerfile",
+]
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Layer Configuration (OCI layers)
+# ═══════════════════════════════════════════════════════════════════════════════
+[oci.layers]
+
+[[oci.layers.layer]]
+name = "nginx-config"
+paths = ["/etc/nginx/conf.d/default.conf"]
+cache = true
+
+[[oci.layers.layer]]
+name = "static-assets"
+paths = ["/usr/share/nginx/html"]
+cache = false
+invalidate_on = ["package.json", "bun.lock"]
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Health Check
+# ═══════════════════════════════════════════════════════════════════════════════
+[oci.healthcheck]
+test = ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:8080/healthz"]
+interval = "30s"
+timeout = "5s"
+start_period = "10s"
+retries = 3
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Multi-Architecture Support
+# ═══════════════════════════════════════════════════════════════════════════════
+[oci.platforms]
+architectures = ["amd64", "arm64"]
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Security Configuration
+# ═══════════════════════════════════════════════════════════════════════════════
+[oci.security]
+user = 65532
+group = 65532
+read_only_rootfs = true
+no_new_privileges = true
+drop_capabilities = ["ALL"]
+add_capabilities = []
+seccomp_profile = "runtime/default"
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# SBOM & Signing
+# ═══════════════════════════════════════════════════════════════════════════════
+[oci.sbom]
+enabled = true
+format = "spdx-json"
+attach = true
+
+[oci.signing]
+enabled = true
+provider = "sigstore"
+keyless = true
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Registry
+# ═══════════════════════════════════════════════════════════════════════════════
+[registry]
+url = "ghcr.io/stevedores-org/dockworker"
+name = "dockworker-ai-frontend"
+tag_pattern = "{{version}}-{{git_sha_short}}"
+tags = ["{{branch}}"]
+
+# Multi-cloud mirrors
+[[registry.mirrors]]
+name = "aws-ecr"
+url = "${AWS_ACCOUNT_ID}.dkr.ecr.us-east-2.amazonaws.com/stevedores-org/dockworker-ai-frontend"
+
+[[registry.mirrors]]
+name = "azure-acr"
+url = "${ACR_NAME}.azurecr.io/stevedores-org/dockworker-ai-frontend"
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Deploy
+# ═══════════════════════════════════════════════════════════════════════════════
+[deploy]
+targets = ["cloud-run", "kubernetes"]
+namespace = "dockworker"
+replicas = 2
+
+[deploy.cloud-run]
+region = "us-central1"
+project = "stevedores-org"
+service = "dockworker-ai-frontend"
+memory = "256Mi"
+cpu = "1"
+max_instances = 10
+min_instances = 0
+allow_unauthenticated = true
+
+[deploy.strategy]
+type = "RollingUpdate"
+max_unavailable = 0
+max_surge = 1
+
+[environments.dev]
+replicas = 1
+namespace = "dockworker-dev"
+
+[environments.staging]
+replicas = 1
+namespace = "dockworker-staging"
+
+[environments.production]
+replicas = 2
+namespace = "dockworker"

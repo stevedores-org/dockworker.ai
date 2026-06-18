@@ -1,0 +1,19 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# GPU overlay for NVIDIA CUDA support
+# Apply with: kustomize build k8s/overlays/gpu | kubectl apply -f -
+
+resources:
+  - ../../base
+
+patches:
+  - path: deployment-patch.yaml
+    target:
+      kind: Deployment
+      name: dockworker-frontend
+
+labels:
+  - pairs:
+      gpu.enabled: 'true'
+    includeSelectors: true

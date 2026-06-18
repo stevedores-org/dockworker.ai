@@ -1,0 +1,97 @@
+# local-ci configuration for dockworker.ai
+# See: https://github.com/stevedores-org/local-ci
+
+[cache]
+skip_dirs = [".git", "node_modules", "backend/.venv", ".github", "k8s"]
+include_patterns = ["*.ts", "*.tsx", "*.json", "*.py", "*.toml"]
+
+# ── Frontend (Bun/TypeScript) ────────────────────────────────────
+
+[stages.lint]
+command = ["bun", "run", "lint"]
+timeout = 120
+enabled = true
+
+[stages.format]
+command = ["bun", "run", "format:check"]
+fix_command = ["bun", "run", "format"]
+timeout = 60
+enabled = true
+
+[stages.build]
+command = ["bun", "run", "build"]
+timeout = 120
+enabled = true
+
+# ── Backend (Python/UV) ─────────────────────────────────────────
+
+[stages.backend-lint]
+command = ["uvx", "ruff", "check", "backend"]
+fix_command = ["uvx", "ruff", "check", "--fix", "backend"]
+timeout = 60
+enabled = true
+
+[stages.backend-format]
+command = ["uvx", "ruff", "format", "--check", "backend"]
+fix_command = ["uvx", "ruff", "format", "backend"]
+timeout = 60
+enabled = true
+
+[stages.backend-typecheck]
+command = ["bash", "-c", "cd backend && uv run mypy ."]
+timeout = 120
+enabled = true
+
+# ── Backend (Rust) ──────────────────────────────────────────────
+# Matches what `.github/workflows/rust-backend-engine-ci.yml` runs in CI.
+
+[stages.backend-rs-fmt]
+command = "cargo fmt --all --check"
+working_directory = "rust-backend"
+
+[stages.backend-rs-check]
+command = "cargo check --workspace --all-targets"
+working_directory = "rust-backend"
+
+[stages.backend-rs-clippy]
+command = "cargo clippy --workspace --all-targets -- -D warnings"
+working_directory = "rust-backend"
+depends_on = ["backend-rs-check"]
+
+[stages.backend-rs-test]
+command = "cargo test --workspace"
+working_directory = "rust-backend"
+depends_on = ["backend-rs-check"]
+
+# ── Automationhub (Worker) ──────────────────────────────────────
+
+[stages.automationhub-lint]
+command = ["bash", "-c", "cd automationhub && bun run lint"]
+timeout = 120
+enabled = true
+
+[stages.automationhub-test]
+command = ["bash", "-c", "cd automationhub && bun run test"]
+timeout = 120
+enabled = true
+
+# ── Workflows ────────────────────────────────────────────────────
+
+[stages.actionlint]
+command = ["actionlint", "-ignore", "SC2086", "-ignore", "SC1091", "-ignore", "SC2044"]
+timeout = 60
+enabled = true
+
+# ── Infra ────────────────────────────────────────────────────────
+
+[stages.kustomize]
+command = ["bash", "-c", "for d in k8s/overlays/*/; do [ -d \"$d\" ] && kustomize build \"$d\" > /dev/null; done"]
+timeout = 120
+enabled = false
+
+[dependencies]
+required = ["bun", "uv", "cargo"]
+optional = ["kustomize", "docker", "actionlint"]
+
+[workspace]
+exclude = ["node_modules", "backend/.venv", "dist"]

@@ -1,0 +1,120 @@
+# Build dockworker-ai-frontend for linux/amd64 via Cloud Build → GAR.
+# Use this for GKE prod (Autopilot nodes are amd64). The legacy GitHub-hosted
+# Nix build may produce arm64 layers when runners change architecture.
+
+name: Build OCI Image (GAR amd64)
+
+on:
+  push:
+    branches: [develop, main, feat/k8s-deployment]
+    paths:
+      - 'flake.nix'
+      - 'flake.lock'
+      - '**/*.tsx'
+      - '**/*.ts'
+      - 'components/**'
+      - 'pages/**'
+      - 'styles/**'
+      - 'services/**'
+      - 'hooks/**'
+      - 'package.json'
+      - 'bun.lock'
+      - 'nginx.conf'
+      - 'dockworker.toml'
+      - 'cloudbuild.yaml'
+      - '.github/workflows/build-oci-gar-amd64.yml'
+      - '.github/actions/librarian-gate/**'
+  workflow_dispatch:
+    inputs:
+      skip_librarian_gate:
+        description: 'Emergency publish only — skips Librarian gate'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: oci-gar-amd64-${{ github.head_ref || github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+  pull-requests: read
+
+env:
+  GCP_PROJECT: stevedores-org
+  GCP_REGION: us-central1
+  GAR_IMAGE: ghcr.io/stevedores-org/dockworker/dockworker-ai-frontend
+
+jobs:
+  librarian-gate:
+    name: Librarian Approval Gate
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.skip_librarian_gate != true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      verdict: ${{ steps.gate.outputs.verdict }}
+      source-pr: ${{ steps.gate.outputs.source-pr }}
+      commit-sha: ${{ steps.gate.outputs.commit-sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: gate
+        uses: ./.github/actions/librarian-gate
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          fail-on-missing-verdict: ${{ github.event_name != 'pull_request' }}
+
+  build-gar-amd64:
+    name: Cloud Build → GAR (amd64)
+    needs: librarian-gate
+    if: |
+      always() && (
+        (needs.librarian-gate.result == 'success' && (
+          needs.librarian-gate.outputs.verdict == 'approved' ||
+          github.event_name == 'pull_request'
+        )) ||
+        (github.event_name == 'workflow_dispatch' && inputs.skip_librarian_gate == true)
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: google-github-actions/auth@v2
+        id: auth
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_WIF_SERVICE_ACCOUNT }}
+          token_format: access_token
+
+      - uses: google-github-actions/setup-gcloud@v2
+        with:
+          project_id: ${{ env.GCP_PROJECT }}
+
+      - name: Submit Cloud Build (linux/amd64)
+        if: github.event_name != 'pull_request'
+        env:
+          ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+        run: |
+          set -euo pipefail
+          SHA_SHORT="$(git rev-parse --short HEAD)"
+          SHA_FULL="${{ needs.librarian-gate.outputs.commit-sha || '' }}"
+          if [[ -z "${SHA_FULL}" ]]; then
+            SHA_FULL="$(git rev-parse HEAD)"
+          fi
+          VERDICT="${{ needs.librarian-gate.outputs.verdict || 'manual' }}"
+          SOURCE_PR="${{ needs.librarian-gate.outputs.source-pr || 'none' }}"
+          gcloud builds submit . \
+            --project="${GCP_PROJECT}" \
+            --region="${GCP_REGION}" \
+            --config=cloudbuild.yaml \
+            --substitutions="_SHORT_SHA=${SHA_SHORT},_FULL_SHA=${SHA_FULL},_LIBRARIAN_VERDICT=${VERDICT},_SOURCE_PR=${SOURCE_PR}" \
+            --quiet
+          echo "Published ${GAR_IMAGE}:${SHA_SHORT} (amd64, verdict=${VERDICT})"
+
+      - name: PR validation (no push)
+        if: github.event_name == 'pull_request'
+        run: |
+          echo "::notice::PR build — Cloud Build submit skipped (push only after merge + Librarian approval)."

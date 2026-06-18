@@ -1,0 +1,48 @@
+[package]
+name = "dockworker-api"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "HTTP API server for dockworker.ai"
+
+[[bin]]
+name = "dockworker-api"
+path = "src/main.rs"
+
+[dependencies]
+dockworker-core = { path = "../dockworker-core", default-features = false }
+regex = { workspace = true }
+
+# Async runtime
+tokio = { workspace = true }
+
+# Web framework
+axum = { workspace = true }
+tower = { workspace = true }
+tower-http = { workspace = true }
+
+# Serialization
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+# Observability
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+# Error handling
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+
+# Utilities
+uuid = { workspace = true }
+chrono = { workspace = true }
+once_cell = { workspace = true }
+
+[features]
+default = ["packaging", "custodian"]
+packaging = ["dockworker-core/packaging"]
+custodian = ["dockworker-core/custodian"]
+
+[dev-dependencies]
+tokio-test = { workspace = true }

@@ -1,0 +1,118 @@
+name: Deploy Rust Backend
+
+on:
+  push:
+    branches: ['main']
+    paths:
+      - 'rust-backend/**'
+      - '.github/workflows/deploy-rust-backend.yaml'
+  workflow_dispatch:
+
+env:
+  PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+  GCP_REGION: us-central1
+  SERVICE_NAME: dockworker-api
+  IMAGE_NAME: us-central1-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/stevedores-org/dockworker-api
+
+jobs:
+  build-and-deploy:
+    name: Build & Deploy Rust Backend
+    runs-on: ubuntu-latest
+    permissions:
+      contents: 'read'
+      id-token: 'write'
+
+    defaults:
+      run:
+        working-directory: ./rust-backend
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud
+        id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.WIF_PROVIDER }}
+          service_account: ${{ secrets.WIF_SERVICE_ACCOUNT }}
+          token_format: 'access_token'
+
+      - name: Login to Artifact Registry
+        uses: docker/login-action@v3
+        with:
+          registry: us-central1-docker.pkg.dev
+          username: oauth2accesstoken
+          password: ${{ steps.auth.outputs.access_token }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # Option 1: Build with Nix (reproducible)
+      - name: Install Nix
+        uses: cachix/install-nix-action@v27
+        with:
+          nix_path: nixpkgs=channel:nixos-unstable
+
+      - name: Setup Cachix
+        uses: cachix/cachix-action@v15
+        with:
+          name: stevedores-org
+          authToken: '${{ secrets.CACHIX_AUTH_TOKEN }}'
+        continue-on-error: true
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust-backend
+
+      - name: Install apko CLI
+        uses: ./.github/actions/install-apko
+        with:
+          version: '1.2.16'
+
+      - name: Build dockworker CLI
+        run: cargo build --release -p dockworker-cli
+
+      - name: Build OCI Image with Hybrid Engine
+        run: ./target/release/dockworker build --config dockworker.toml --no-push
+
+      - name: Load and Push Image
+        run: |
+          docker load < .dockworker/oci.tar
+          IMAGE_TAG=$(docker images --format "{{.Repository}}:{{.Tag}}" | grep dockworker-api | head -n 1)
+
+          docker tag "$IMAGE_TAG" ${{ env.IMAGE_NAME }}:${{ github.sha }}
+          docker tag "$IMAGE_TAG" ${{ env.IMAGE_NAME }}:latest
+
+          docker push ${{ env.IMAGE_NAME }}:${{ github.sha }}
+          docker push ${{ env.IMAGE_NAME }}:latest
+
+      - name: Deploy to Cloud Run
+        id: deploy
+        uses: google-github-actions/deploy-cloudrun@v2
+        with:
+          service: ${{ env.SERVICE_NAME }}
+          region: ${{ env.GCP_REGION }}
+          image: ${{ env.IMAGE_NAME }}:${{ github.sha }}
+          flags: '--allow-unauthenticated --memory=512Mi --cpu=1 --min-instances=0 --max-instances=10'
+          env_vars: |
+            CORS_ALLOWED_ORIGINS=https://dockworker.ai,https://dockworker-ai-frontend-646829121208.us-central1.run.app
+            RUST_LOG=info
+
+      - name: Show Deployment URL
+        run: |
+          echo "✅ Rust Backend deployed!"
+          echo "🔗 URL: ${{ steps.deploy.outputs.url }}"
+          echo ""
+          echo "API Endpoints:"
+          echo "  - GET  /healthz"
+          echo "  - GET  /.well-known/agent-card.json"
+          echo "  - POST /api/v1/custodian/analyze"
+          echo "  - POST /api/v1/custodian/purge"
+          echo "  - POST /api/v1/compliance/validate"
+          echo "  - POST /api/v1/compliance/scan"
+          echo "  - POST /package"

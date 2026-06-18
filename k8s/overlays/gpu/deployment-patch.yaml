@@ -1,0 +1,45 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dockworker-frontend
+spec:
+  template:
+    spec:
+      # Add GPU tolerations for nodes with nvidia.com/gpu taints
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Exists
+          effect: NoSchedule
+
+      # Add node affinity to prefer/require GPU nodes
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - key: nvidia.com/gpu
+                    operator: In
+                    values:
+                      - 'true'
+
+      containers:
+        - name: frontend
+          resources:
+            # GPU resource requests and limits
+            requests:
+              nvidia.com/gpu: '1'
+              cpu: '200m'
+              memory: '512Mi'
+            limits:
+              nvidia.com/gpu: '1'
+              cpu: '2000m'
+              memory: '2Gi'
+
+          # Remove read-only root filesystem as GPU drivers require writable paths
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop:
+                - ALL

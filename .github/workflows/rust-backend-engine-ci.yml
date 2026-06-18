@@ -1,0 +1,234 @@
+name: Rust Backend Engine CI
+
+# Runs on every push to the canonical integration branches AND on every PR
+# touching rust-backend/ regardless of target branch — stacked feature
+# branches (e.g. apko-engine follow-ups) should be gated by the same checks
+# as PRs to develop / main.
+on:
+  push:
+    branches: [main, develop, feat/k8s-deployment]
+    paths:
+      - 'rust-backend/**'
+      - '.github/workflows/rust-backend-engine-ci.yml'
+      - '.github/actions/install-apko/**'
+      - '.local-ci.toml'
+  pull_request:
+    # No `branches:` filter — every PR touching rust-backend/ runs these
+    # checks before merge. The `paths:` filter keeps non-Rust PRs cheap.
+    paths:
+      - 'rust-backend/**'
+      - '.github/workflows/rust-backend-engine-ci.yml'
+      - '.github/actions/install-apko/**'
+      - '.local-ci.toml'
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  # renovate: depName=chainguard-dev/apko
+  APKO_VERSION: '1.2.16'
+
+defaults:
+  run:
+    working-directory: ./rust-backend
+
+jobs:
+  test:
+    name: Test & Clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust-backend
+      - run: cargo test --workspace
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  plan-smoke:
+    name: Build Plan Smoke
+    runs-on: ubuntu-latest
+    needs: [test]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust-backend
+      - name: Install apko CLI
+        uses: ./.github/actions/install-apko
+        with:
+          version: ${{ env.APKO_VERSION }}
+      - run: cargo build --release -p dockworker-cli
+      # JSON plan exercises the full BuildPlan serialize path; text plan
+      # is the human-readable summary. The text variant subsumes JSON's
+      # smoke coverage, so only one invocation is needed.
+      - run: ./target/release/dockworker plan --config dockworker.toml --format json
+      - name: Upload dockworker CLI
+        uses: actions/upload-artifact@v4
+        with:
+          name: dockworker-cli
+          path: rust-backend/target/release/dockworker
+          retention-days: 1
+
+  hybrid-build:
+    name: Hybrid Engine Build (no push)
+    runs-on: ubuntu-latest
+    # Chain after plan-smoke (which already needs: [test]) — plan-smoke
+    # is the fast-fail front-runner; if it's red, don't pay for the full
+    # Nix + APKO build on top of test+clippy time.
+    needs: [plan-smoke]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download dockworker CLI
+        uses: actions/download-artifact@v4
+        with:
+          name: dockworker-cli
+          path: rust-backend/target/release
+      - run: chmod +x target/release/dockworker
+      - name: Install Nix
+        uses: cachix/install-nix-action@v27
+        with:
+          nix_path: nixpkgs=channel:nixos-unstable
+      - name: Setup Cachix
+        id: cachix
+        uses: cachix/cachix-action@v15
+        with:
+          name: stevedores-org
+          authToken: '${{ secrets.CACHIX_AUTH_TOKEN }}'
+        continue-on-error: true
+      - name: Cachix availability check
+        # `continue-on-error: true` above means a cachix-setup failure is
+        # not fatal, but it should be loud — otherwise every hybrid-build
+        # runs cold without anyone noticing the cache is broken.
+        if: steps.cachix.outcome != 'success'
+        working-directory: .
+        run: |
+          echo "::warning::Cachix step did not succeed (outcome=${{ steps.cachix.outcome }}); hybrid-build will run uncached and may be very slow. Verify CACHIX_AUTH_TOKEN secret and the 'stevedores-org' cache existence."
+      - name: Verify flake output exists
+        # Fail fast with a clear error if rust-backend/dockworker.toml's
+        # `[targets.nix].output` ever drifts away from a real flake output —
+        # otherwise the failure surfaces as a generic "nix build" attribute
+        # error 20+ minutes into the build.
+        run: |
+          nix eval .#packages.x86_64-linux.dockworker-api-static.outPath --raw >/dev/null
+      - name: Install apko CLI
+        uses: ./.github/actions/install-apko
+        with:
+          version: ${{ env.APKO_VERSION }}
+      - name: Hybrid build (Nix compile → APKO pack)
+        id: hybrid_build
+        # Epic #14 / #18 / #19: end-to-end hybrid for rust-backend
+        # dockworker-api. No registry push on PR/push CI; see the "Manual
+        # push gate" note below for what's needed to flip to --push on
+        # push-to-develop.
+        run: ./target/release/dockworker build --config dockworker.toml --no-push
+      - name: Track binary size + startup time
+        run: |
+          set -euo pipefail
+          if [[ ! -e .dockworker/nix/bin/dockworker-api ]]; then
+            echo "::warning::Could not find binary to track size/startup"
+            exit 0
+          fi
+          BIN_PATH=$(readlink -f .dockworker/nix/bin/dockworker-api)
+          SIZE=$(wc -c < "$BIN_PATH")
+          echo "::notice::Binary size: $SIZE bytes"
+          
+          # Start API in background
+          "$BIN_PATH" &
+          API_PID=$!
+          
+          # Wait for healthz
+          START_TIME=$(date +%s%3N)
+          while ! curl -s -f http://localhost:8080/healthz > /dev/null; do
+            sleep 0.1
+            if (( $(date +%s%3N) - START_TIME > 5000 )); then
+              echo "::error::API failed to start within 5 seconds"
+              kill $API_PID || true
+              exit 1
+            fi
+          done
+          END_TIME=$(date +%s%3N)
+          echo "::notice::Startup time: $((END_TIME - START_TIME)) ms"
+          kill $API_PID || true
+      - name: Push Nix outputs to Cachix
+        if: steps.cachix.outcome == 'success'
+        run: |
+          set -euo pipefail
+          if [[ -e .dockworker/nix ]]; then
+            cachix push stevedores-org .dockworker/nix
+          else
+            echo "::warning::No .dockworker/nix out-link to push; hybrid build may not have produced Nix output"
+          fi
+
+      # Validate the produced OCI tarball is a real, well-formed image —
+      # proves the hybrid path produced something publishable without
+      # actually publishing (closes the #19 "production image built via
+      # hybrid in CI" loop short of the registry push).
+      - name: Install skopeo
+        working-directory: .
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y skopeo
+          skopeo --version
+      - name: Inspect produced OCI tarball
+        # The tarball path follows from dockworker.toml's [package] +
+        # [registry] resolution. `dockworker build` writes to
+        # `.dockworker/oci.tar` under the config's context directory
+        # (rust-backend/). `skopeo inspect docker-archive:` parses the
+        # manifest and surfaces config / labels / digest — a failure here
+        # means the build silently produced a malformed tarball.
+        run: |
+          set -euo pipefail
+          tarball=".dockworker/oci.tar"
+          ls -la "$tarball"
+          skopeo inspect "docker-archive:${tarball}"
+
+      # Upload the OCI tarball + sibling SBOM so reviewers can pull both:
+      #   gh run download <run-id> --name dockworker-api-oci -D ./out
+      #   skopeo copy docker-archive:./out/oci.tar containers-storage:localhost/dockworker-api:ci
+      #
+      # Explicit path list (not a `oci.*` glob) so we don't accidentally
+      # ship future scratch files dockworker might write into `.dockworker/`
+      # (e.g. lock files, build caches). The two SBOM names cover both
+      # conventions emitted by `engine/apko.rs::sbom_path`:
+      #   - `oci.tar.sbom.json` (apko's default — `with_extension("tar.sbom.json")`)
+      #   - `oci.sbom.json` (fallback — `with_extension("sbom.json")`)
+      # `upload-artifact@v4` tolerates missing paths in the list as long
+      # as at least one matches, so SBOM-disabled builds still upload the
+      # tarball. Preserving the SBOM matters because Epic #14 calls out
+      # "Preserve SLSA, SBOM, warden scan, sigstore".
+      - name: Upload OCI tarball + SBOM
+        uses: actions/upload-artifact@v4
+        with:
+          name: dockworker-api-oci
+          path: |
+            rust-backend/.dockworker/oci.tar
+            rust-backend/.dockworker/oci.tar.sbom.json
+            rust-backend/.dockworker/oci.sbom.json
+          if-no-files-found: error
+          retention-days: 14
+
+      # --- Manual push gate ---------------------------------------------
+      # To satisfy #19's "Production image built via hybrid in CI"
+      # acceptance with an actual registry push (vs the inspect+artifact
+      # validation above), do the following in a follow-up PR:
+      #
+      # 1. Configure `REGISTRY_AUTH_TOKEN` (or set up GCP Workload Identity
+      #    Federation per the org's OIDC standard — see oxidizedMLX
+      #    `CLAUDE.md` § 7) so `dockworker build` can authenticate to
+      #    `ghcr.io/stevedores-org/dockworker`.
+      # 2. Add a conditional step here:
+      #
+      #      - name: dockworker push (develop only)
+      #        if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+      #        env:
+      #          REGISTRY_AUTH_TOKEN: ${{ secrets.REGISTRY_AUTH_TOKEN }}
+      #        run: ./target/release/dockworker push <image_ref>
+      #
+      # 3. Pin `k8s/base/deployment.yaml` to the pushed digest (sha256:...)
+      #    rather than a floating tag, matching the "build once, deploy
+      #    many" GitOps pattern in the org's CLAUDE.md.

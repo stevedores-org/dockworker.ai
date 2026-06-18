@@ -1,0 +1,81 @@
+name: OCI Reproducibility Check
+
+# Verifies that two `nix build .#dockerImage` invocations on the same
+# Librarian-approved commit produce byte-identical image tarballs.
+# Required by stevedores-org/dockworker.ai#6 acceptance criterion 6.
+
+on:
+  pull_request:
+    branches: [develop, feat/k8s-deployment]
+    paths:
+      - 'flake.nix'
+      - 'flake.lock'
+      - '.github/workflows/reproducibility-check.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  reproduce:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v1
+
+      - name: Build frontend assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v27
+        with:
+          nix_path: nixpkgs=channel:nixos-unstable
+
+      - name: Build once
+        env:
+          DIST_PATH: ${{ github.workspace }}/dist
+          # Use literal label values so the two builds match on inputs.
+          # CI would inject these from the librarian-gate; here we pin them
+          # deterministically so the reproducibility check is meaningful.
+          LIBRARIAN_VERDICT: "approved"
+          COMMIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          SOURCE_PR: ${{ github.repository }}#${{ github.event.pull_request.number || '0' }}
+        run: |
+          nix build .#dockerImage --impure -o result-1
+          ./result-1 > image-1.tar
+
+      - name: Clear nix store (force re-evaluation)
+        run: |
+          rm -f result-1
+
+      - name: Build twice
+        env:
+          DIST_PATH: ${{ github.workspace }}/dist
+          LIBRARIAN_VERDICT: "approved"
+          COMMIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          SOURCE_PR: ${{ github.repository }}#${{ github.event.pull_request.number || '0' }}
+        run: |
+          nix build .#dockerImage --impure -o result-2 --rebuild
+          ./result-2 > image-2.tar
+
+      - name: Compare image hashes
+        run: |
+          h1=$(sha256sum image-1.tar | awk '{print $1}')
+          h2=$(sha256sum image-2.tar | awk '{print $1}')
+          echo "Build 1: ${h1}"
+          echo "Build 2: ${h2}"
+          if [ "${h1}" != "${h2}" ]; then
+            echo "::error::Reproducibility check FAILED — image hashes differ."
+            echo "This usually means a non-deterministic input crept into the derivation"
+            echo "(timestamps, random IDs, network fetches without fixed-output hashes)."
+            exit 1
+          fi
+          echo "::notice::Image is reproducible: ${h1}"

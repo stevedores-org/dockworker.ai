@@ -1,0 +1,162 @@
+name: Build GPU-Enabled OCI Image (ACR)
+
+on:
+  push:
+    branches: [develop, staging, main]
+    paths:
+      - '**/dockworker.toml'
+      - '.github/workflows/build-gpu-oci.yml'
+  pull_request:
+    branches: [develop]
+    paths:
+      - '**/dockworker.toml'
+  workflow_dispatch:
+
+concurrency:
+  group: oci-gpu-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  ACR_NAME: stevedoresaiprod
+  TRIVY_TIMEOUT: 10m
+  TRIVY_SEVERITY: "CRITICAL,HIGH"
+
+jobs:
+  check-gpu:
+    name: Check for GPU Configuration
+    runs-on: ubuntu-latest
+    outputs:
+      gpu_enabled: ${{ steps.check.outputs.gpu_enabled }}
+      image_name: ${{ steps.check.outputs.image_name }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check if GPU is enabled in dockworker.toml
+        id: check
+        run: |
+          # Find dockworker.toml files and check for GPU configuration
+          GPU_ENABLED=false
+          IMAGE_NAME=""
+
+          for toml_file in $(find . -name "dockworker.toml" -type f); do
+            echo "Checking $toml_file for GPU config..."
+
+            # Check for [oci.gpu] section with required=true
+            if grep -q "^\[oci\.gpu\]" "$toml_file"; then
+              if grep -A 5 "^\[oci\.gpu\]" "$toml_file" | grep -q "required\s*=\s*true"; then
+                GPU_ENABLED=true
+
+                # Extract package name
+                if [ -z "$IMAGE_NAME" ]; then
+                  IMAGE_NAME=$(grep "^name\s*=" "$toml_file" | head -1 | sed 's/.*=\s*"\(.*\)".*/\1/')
+                fi
+              fi
+            fi
+          done
+
+          echo "gpu_enabled=${GPU_ENABLED}" >> "$GITHUB_OUTPUT"
+          echo "image_name=${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
+
+  build-gpu:
+    name: Build & Push GPU OCI Image
+    needs: check-gpu
+    if: needs.check-gpu.outputs.gpu_enabled == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Generate image metadata
+        id: meta
+        env:
+          IMAGE_NAME: ${{ needs.check-gpu.outputs.image_name }}
+        run: |
+          SHA_SHORT=$(git rev-parse --short HEAD)
+          SEMVER_TAG="1.0.${GITHUB_RUN_NUMBER}"
+          {
+            echo "tag=${SHA_SHORT}-gpu"
+            echo "semver_tag=${SEMVER_TAG}-gpu"
+            echo "image_name=${IMAGE_NAME}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v1
+
+      - name: Build frontend assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v27
+        with:
+          nix_path: nixpkgs=channel:nixos-unstable
+
+      - name: Build GPU OCI image (Nix)
+        env:
+          DIST_PATH: ${{ github.workspace }}/dist
+        run: nix build .#oci --impure -o result
+
+      - name: Load image
+        run: |
+          docker load < result
+          LOCAL_TAG=$(docker images dockworker-ai-frontend --format '{{.Repository}}:{{.Tag}}' | head -n 1)
+          echo "local_tag=${LOCAL_TAG}" >> "$GITHUB_OUTPUT"
+        id: load
+
+      - name: Install Trivy for vulnerability scanning
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: 'image'
+          image-ref: ${{ steps.load.outputs.local_tag }}
+          format: 'sarif'
+          output: 'trivy-results.sarif'
+
+      - name: Upload Trivy SARIF report
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: 'trivy-results.sarif'
+
+      - name: Azure Login (OIDC)
+        if: github.event_name != 'pull_request'
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Push to ACR
+        if: github.event_name != 'pull_request'
+        env:
+          IMAGE_TAG: ${{ steps.meta.outputs.tag }}
+          SEMVER_TAG: ${{ steps.meta.outputs.semver_tag }}
+          BRANCH_NAME: ${{ github.ref_name }}
+          IMAGE_NAME: ${{ steps.meta.outputs.image_name }}
+        run: |
+          ACR_REG="${ACR_NAME}.azurecr.io"
+          az acr login --name "${ACR_NAME}"
+
+          TAGS=("${IMAGE_TAG}" "latest-gpu")
+          if [ "${BRANCH_NAME}" = "main" ]; then
+            TAGS+=("stable-gpu")
+          fi
+
+          LOCAL_TAG="${{ steps.load.outputs.local_tag }}"
+          for TAG in "${TAGS[@]}"; do
+            echo "Pushing ${IMAGE_NAME}:${TAG}..."
+            docker tag "${LOCAL_TAG}" "${ACR_REG}/${IMAGE_NAME}:${TAG}"
+            docker push "${ACR_REG}/${IMAGE_NAME}:${TAG}"
+          done
+
+      - name: Log GPU build completion
+        run: |
+          echo "✅ GPU OCI image built and pushed"
+          echo "Image: ${ACR_NAME}.azurecr.io/${{ steps.meta.outputs.image_name }}:${{ steps.meta.outputs.tag }}"
+          echo "Base: nvcr.io/nvidia/cuda:12.4.1-runtime-ubuntu22.04"

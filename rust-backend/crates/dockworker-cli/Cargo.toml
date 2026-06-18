@@ -1,0 +1,23 @@
+[package]
+name = "dockworker-cli"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "CLI for dockworker.ai"
+
+[[bin]]
+name = "dockworker"
+path = "src/main.rs"
+
+[dependencies]
+dockworker-core = { path = "../dockworker-core" }
+
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+anyhow = { workspace = true }
+clap = { version = "4.5", features = ["derive"] }

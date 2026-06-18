@@ -1,0 +1,102 @@
+# dockworker.toml — hybrid engine pilot for dockworker-api (#19 / #17)
+# Nix compiles the static binary; APKO assembles the K8s OCI image.
+
+id = "dockworker-api"
+engine = "hybrid"
+
+[package]
+name = "dockworker-api"
+version = "0.1.0"
+description = "AI agent packaging and OCI container orchestration service"
+runtime = "cargo"
+
+[oci]
+spec = "1.0"
+builder = "nix"
+base = "cgr.dev/chainguard/static:latest"
+
+[oci.image]
+authors = ["Stevedores Community <team@dockworker.ai>"]
+url = "https://github.com/stevedores-org/dockworker.ai"
+licenses = "MIT"
+
+[oci.image.labels]
+"ai.stevedores.app" = "dockworker-api"
+"ai.stevedores.runtime" = "rust"
+"ai.stevedores.builder" = "hybrid"
+
+[oci.config]
+user = "nonroot:nonroot"
+workdir = "/app"
+entrypoint = ["/bin/dockworker-api"]
+expose = ["8080/tcp"]
+
+[oci.config.env]
+PORT = "8080"
+RUST_LOG = "info"
+
+[oci.healthcheck]
+test = ["CMD", "curl", "-f", "http://localhost:8080/healthz"]
+interval = "30s"
+timeout = "5s"
+retries = 3
+
+[oci.security]
+user = 65532
+read_only_rootfs = true
+no_new_privileges = true
+drop_capabilities = ["ALL"]
+seccomp_profile = "runtime/default"
+
+[oci.sbom]
+enabled = true
+format = "spdx-json"
+
+[oci.signing]
+enabled = true
+provider = "sigstore"
+keyless = true
+
+[[targets]]
+name = "dockworker-api"
+image = "dockworker-api"
+context = "."
+runtime = "rust"
+engine = "hybrid"
+
+  [targets.nix]
+  flake = "flake.nix"
+  output = "dockworker-api-static"
+  artifacts = ["bin/dockworker-api"]
+
+  [targets.apko]
+  base = "cgr.dev/chainguard/static:latest"
+  # CI builds host-only; arm64 images come from release pipelines.
+  archs = ["amd64"]
+
+  [targets.oci]
+  entrypoint = ["/bin/dockworker-api"]
+  user = "nonroot:nonroot"
+  exposed_ports = ["8080/tcp"]
+
+[registry]
+url = "ghcr.io/stevedores-org/dockworker"
+tag_pattern = "{{version}}-{{git_sha_short}}"
+tags = ["latest"]
+
+[[registry.mirrors]]
+name = "ghcr"
+url = "ghcr.io/stevedores-org/dockworker-api"
+
+[deploy]
+targets = ["kubernetes", "cloud-run"]
+namespace = "dockworker"
+replicas = 2
+
+[environments.dev]
+replicas = 1
+namespace = "dockworker-dev"
+
+[environments.production]
+replicas = 3
+namespace = "dockworker"

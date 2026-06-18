@@ -1,0 +1,124 @@
+name: "Build and Push to AWS ECR"
+
+# Frontend OCI images: Nix + dockworker.toml (never Dockerfile).
+# See flake.nix and build-oci-image.yml for the canonical ACR path.
+
+on:
+  push:
+    branches: [main, master, feat/k8s-deployment]
+    paths:
+      - 'flake.nix'
+      - '*.tsx'
+      - '*.ts'
+      - 'components/**'
+      - 'backend/**'
+      - 'services/**'
+      - 'dockworker.toml'
+      - '.github/workflows/build-and-push-ecr.yml'
+      - '.github/actions/librarian-gate/**'
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+  pull-requests: read
+
+env:
+  AWS_REGION: us-east-1
+  ECR_REGISTRY: 874834750693.dkr.ecr.us-east-1.amazonaws.com
+  ECR_REPOSITORY: dockworker-ai
+
+jobs:
+  librarian-gate:
+    name: Librarian Approval Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      verdict: ${{ steps.gate.outputs.verdict }}
+      source-pr: ${{ steps.gate.outputs.source-pr }}
+      commit-sha: ${{ steps.gate.outputs.commit-sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: gate
+        uses: ./.github/actions/librarian-gate
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          fail-on-missing-verdict: ${{ github.event_name != 'pull_request' }}
+
+  build-and-push:
+    name: "Build and Push Container Image"
+    needs: librarian-gate
+    if: |
+      needs.librarian-gate.result == 'success' && (
+        needs.librarian-gate.outputs.verdict == 'approved' ||
+        github.event_name == 'pull_request'
+      )
+    runs-on: ubuntu-latest
+
+    outputs:
+      image_tag: ${{ steps.meta.outputs.version }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v1
+
+      - name: Build frontend assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_GITHUB_ACTIONS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v27
+        with:
+          nix_path: nixpkgs=channel:nixos-unstable
+
+      - name: Install skopeo
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y skopeo
+
+      - name: Build & stream OCI image (Nix)
+        env:
+          DIST_PATH: ${{ github.workspace }}/dist
+          LIBRARIAN_VERDICT: ${{ needs.librarian-gate.outputs.verdict }}
+          COMMIT_SHA: ${{ needs.librarian-gate.outputs.commit-sha }}
+          SOURCE_PR: ${{ needs.librarian-gate.outputs.source-pr }}
+        run: |
+          nix build .#dockerImage --impure -o result-stream
+          ./result-stream > image.tar
+
+      - name: Tag metadata
+        id: meta
+        run: |
+          SHA_SHORT=$(git rev-parse --short HEAD)
+          echo "version=${SHA_SHORT}" >> "$GITHUB_OUTPUT"
+
+      - name: Push to ECR via skopeo
+        id: push
+        env:
+          SHA_TAG: ${{ steps.meta.outputs.version }}
+        run: |
+          ECR_IMAGE="${ECR_REGISTRY}/${ECR_REPOSITORY}"
+          for TAG in "${SHA_TAG}" "latest"; do
+            echo "Pushing ${ECR_IMAGE}:${TAG} via skopeo..."
+            skopeo copy --insecure-policy \
+              docker-archive:image.tar \
+              "docker://${ECR_IMAGE}:${TAG}"
+          done

@@ -1,0 +1,113 @@
+name: 'Librarian Approval Gate'
+description: >
+  Block downstream build steps unless the originating PR has a Librarian
+  APPROVE verdict (the LIBRARIAN_APPROVED A2A event sender, see
+  stevedores-org/six-files#3). Sets outputs for the verdict and the source-PR
+  ref so callers can stamp the agent-build/* image labels.
+
+inputs:
+  librarian-login:
+    description: 'GitHub login of the Librarian app/bot whose review is authoritative.'
+    required: false
+    default: 'stevedores-org-librarian[bot]'
+  github-token:
+    description: 'Token used to read PR reviews. Needs `pull-requests: read`.'
+    required: true
+  required-on-push:
+    description: >
+      If "true", require the verdict even on push (non-PR) events. Resolves the
+      PR that introduced this commit via the GitHub API and checks its reviews.
+      If "false", push events bypass the gate (useful while bootstrapping).
+    required: false
+    default: 'true'
+  fail-on-missing-verdict:
+    description: >
+      If "true", exit 1 when the Librarian has not APPROVED the PR. Set to
+      "false" on pull_request OCI validation jobs so builds can run while the
+      Librarian A2A path (stevedores-org/six-files#3) is still rolling out.
+    required: false
+    default: 'true'
+
+outputs:
+  verdict:
+    description: 'approved | rejected | not-found'
+    value: ${{ steps.gate.outputs.verdict }}
+  source-pr:
+    description: "<owner>/<repo>#<n> for the PR whose verdict was checked, else 'unknown'."
+    value: ${{ steps.gate.outputs.source-pr }}
+  commit-sha:
+    description: '40-hex commit being built.'
+    value: ${{ steps.gate.outputs.commit-sha }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve PR + check Librarian verdict
+      id: gate
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        LIBRARIAN_LOGIN: ${{ inputs.librarian-login }}
+        REQUIRED_ON_PUSH: ${{ inputs.required-on-push }}
+        FAIL_ON_MISSING_VERDICT: ${{ inputs.fail-on-missing-verdict }}
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        commit_sha=$(git rev-parse HEAD)
+        repo="${GITHUB_REPOSITORY}"
+        pr_number=""
+
+        case "${GITHUB_EVENT_NAME}" in
+          pull_request|pull_request_target)
+            pr_number="${{ github.event.pull_request.number }}"
+            ;;
+          push|workflow_dispatch|release|workflow_run)
+            # Locate the PR that landed this commit (if any).
+            pr_number=$(gh api \
+              -H "Accept: application/vnd.github+json" \
+              "/repos/${repo}/commits/${commit_sha}/pulls" \
+              --jq '.[0].number // empty' || true)
+            ;;
+          *)
+            ;;
+        esac
+
+        if [[ -z "${pr_number}" ]]; then
+          if [[ "${REQUIRED_ON_PUSH}" == "true" && "${GITHUB_EVENT_NAME}" != "pull_request" ]]; then
+            echo "::error::No PR found for commit ${commit_sha}; cannot verify Librarian approval."
+            echo "verdict=not-found" >> "${GITHUB_OUTPUT}"
+            echo "source-pr=unknown" >> "${GITHUB_OUTPUT}"
+            echo "commit-sha=${commit_sha}" >> "${GITHUB_OUTPUT}"
+            exit 1
+          fi
+          echo "::warning::No originating PR; bypassing gate per inputs.required-on-push=false."
+          echo "verdict=not-found" >> "${GITHUB_OUTPUT}"
+          echo "source-pr=unknown" >> "${GITHUB_OUTPUT}"
+          echo "commit-sha=${commit_sha}" >> "${GITHUB_OUTPUT}"
+          exit 0
+        fi
+
+        # The Librarian's *latest* review is authoritative. A later REQUEST_CHANGES
+        # invalidates an earlier APPROVE.
+        latest_state=$(gh api \
+          -H "Accept: application/vnd.github+json" \
+          "/repos/${repo}/pulls/${pr_number}/reviews" \
+          --jq "[.[] | select(.user.login == \"${LIBRARIAN_LOGIN}\")] | sort_by(.submitted_at) | last | .state // empty")
+
+        echo "Librarian (${LIBRARIAN_LOGIN}) latest verdict on PR #${pr_number}: '${latest_state:-<none>}'"
+        echo "source-pr=${repo}#${pr_number}" >> "${GITHUB_OUTPUT}"
+        echo "commit-sha=${commit_sha}" >> "${GITHUB_OUTPUT}"
+
+        case "${latest_state}" in
+          APPROVED)
+            echo "verdict=approved" >> "${GITHUB_OUTPUT}"
+            ;;
+          *)
+            echo "verdict=rejected" >> "${GITHUB_OUTPUT}"
+            if [[ "${FAIL_ON_MISSING_VERDICT}" == "true" ]]; then
+              echo "::error::Librarian verdict is '${latest_state:-not-found}' — image build blocked. Resolve the PR's 6-File Rule findings (stevedores-org/six-files#3) before merging."
+              exit 1
+            fi
+            echo "::warning::Librarian verdict is '${latest_state:-not-found}' — continuing because fail-on-missing-verdict=false (PR validation mode)."
+            ;;
+        esac

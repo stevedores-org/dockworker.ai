@@ -1,0 +1,27 @@
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: apps-dockworker-ai
+  namespace: flux-system
+  labels:
+    dockworker.ai/cloud: azure
+    dockworker.ai/cluster: stevedores-aks-hub
+    dockworker.ai/managed-by: flux
+spec:
+  interval: 30m
+  retryInterval: 2m
+  timeout: 5m
+  sourceRef:
+    kind: GitRepository
+    name: dockworker-ai
+  path: ./k8s/base
+  prune: true
+  wait: true
+  dependsOn:
+    - name: infra-eso-config
+    - name: infra-ingress-nginx
+    - name: infra-cert-manager-config
+  postBuild:
+    substituteFrom:
+      - kind: Secret
+        name: stevedores-cluster-vars

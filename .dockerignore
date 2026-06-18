@@ -1,0 +1,14 @@
+
+node_modules
+dist
+.git
+.github
+.DS_Store
+*.log
+coverage
+.env
+.env.local
+backend/__pycache__
+backend/.venv
+backend/.ruff_cache
+backend/.mypy_cache

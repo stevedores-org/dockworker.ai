@@ -1,0 +1,5 @@
+{
+  "name": "dockworkers.ai",
+  "description": "A high-performance platform for packaging, testing, and deploying AI agents and models in OCI-compliant containers using Knative and Model Context Protocol.",
+  "requestFramePermissions": []
+}

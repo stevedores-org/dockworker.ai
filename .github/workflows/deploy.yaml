@@ -1,0 +1,115 @@
+# DEPRECATED — dockworker.ai no longer deploys to Cloud Run (retired ~Feb 2026).
+# Production path: Nix OCI → AKS interim / GKE Gateway target. See docs/DNS.md.
+name: Deploy to Cloud Run
+
+on:
+  workflow_dispatch:
+
+env:
+  PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+  GCP_REGION: us-central1
+  REPO_NAME: dockworker-images
+  SERVICE_NAME: dockworker-frontend
+  DOMAIN: dockworker.ai
+
+jobs:
+  deploy:
+    name: Build & Deploy
+    runs-on: ubuntu-latest
+    permissions:
+      contents: 'read'
+      id-token: 'write'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Verify necessary secrets are set
+      - name: Check Secrets
+        run: |
+          if [ -z "${{ secrets.GCP_PROJECT_ID }}" ]; then
+            echo "Error: GCP_PROJECT_ID secret is missing."
+            exit 1
+          fi
+          if [ -z "${{ secrets.WIF_PROVIDER }}" ]; then
+            echo "Error: WIF_PROVIDER secret is missing."
+            exit 1
+          fi
+          if [ -z "${{ secrets.WIF_SERVICE_ACCOUNT }}" ]; then
+            echo "Error: WIF_SERVICE_ACCOUNT secret is missing."
+            exit 1
+          fi
+
+      # Authenticate to Google Cloud using WIF
+      - name: Authenticate to Google Cloud
+        id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.WIF_PROVIDER }}
+          service_account: ${{ secrets.WIF_SERVICE_ACCOUNT }}
+          token_format: 'access_token'
+
+      # Authenticate Docker to Artifact Registry
+      - name: Login to Artifact Registry
+        uses: docker/login-action@v3
+        with:
+          registry: us-central1-docker.pkg.dev
+          username: oauth2accesstoken
+          password: ${{ steps.auth.outputs.access_token }}
+
+      # Set up Docker Buildx
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # Build and Push Container
+      - name: Build and Push
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: true
+          tags: us-central1-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.REPO_NAME }}/${{ env.SERVICE_NAME }}:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # Deploy to Cloud Run
+      - name: Deploy to Cloud Run
+        id: deploy
+        uses: google-github-actions/deploy-cloudrun@v2
+        with:
+          service: ${{ env.SERVICE_NAME }}
+          region: ${{ env.GCP_REGION }}
+          image: us-central1-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.REPO_NAME }}/${{ env.SERVICE_NAME }}:${{ github.sha }}
+          flags: '--allow-unauthenticated'
+
+      - name: Show Cloud Run URL
+        run: |
+          echo "Cloud Run URL: ${{ steps.deploy.outputs.url }}"
+
+      # Map custom domain to Cloud Run service (enables automatic TLS)
+      - name: Map Custom Domain to Cloud Run
+        run: |
+          echo "🔐 Mapping custom domain ${{ env.DOMAIN }} to Cloud Run service..."
+
+          # Check if domain mapping already exists
+          if gcloud run domain-mappings describe ${{ env.DOMAIN }} --region=${{ env.GCP_REGION }} --project=${{ env.PROJECT_ID }} 2>/dev/null; then
+            echo "✅ Domain mapping already exists for ${{ env.DOMAIN }}"
+          else
+            echo "📝 Creating domain mapping for ${{ env.DOMAIN }}..."
+            gcloud run domain-mappings create \
+              --service=${{ env.SERVICE_NAME }} \
+              --domain=${{ env.DOMAIN }} \
+              --region=${{ env.GCP_REGION }} \
+              --project=${{ env.PROJECT_ID }} || echo "⚠️  Domain mapping creation failed. Ensure DNS is configured and domain is verified in GCP."
+          fi
+
+          # Get domain mapping status
+          echo "📋 Domain mapping status:"
+          gcloud run domain-mappings describe ${{ env.DOMAIN }} \
+            --region=${{ env.GCP_REGION }} \
+            --project=${{ env.PROJECT_ID }} \
+            --format="value(status.conditions[0].message)" 2>/dev/null || echo "Domain mapping not found or not ready"
+
+          echo ""
+          echo "🌐 TLS is automatically provided by Cloud Run when domain mapping is active."
+          echo "📝 Configure DNS: Add a CNAME record pointing ${{ env.DOMAIN }} to ghs.googlehosted.com"
+          echo "🔗 HTTPS URL: https://${{ env.DOMAIN }}"

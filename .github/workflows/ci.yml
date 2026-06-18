@@ -1,0 +1,140 @@
+name: CI Quality Gate
+
+on:
+  push:
+    branches: [main, develop, feat/k8s-deployment]
+  # Run on every PR regardless of target branch so stacked feature branches
+  # get the same backend/frontend quality gate as PRs to develop / main.
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  # 1. Python/UV Backend Checks
+  backend-qa:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          version: 'latest'
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install
+
+      - name: Lint & Format (Ruff)
+        run: |
+          uvx ruff check .
+          uvx ruff format --check .
+
+      - name: Type Check (Mypy)
+        run: uv run mypy .
+
+      # Skipping tests for now as there are no tests folder yet
+      # - name: Run Backend Tests (Pytest)
+      #   run: uv run pytest tests/
+
+  # 2. Frontend/Bun Checks
+  frontend-qa:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v1
+        with:
+          bun-version: latest
+
+      - name: Install Dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Lint, Format & Build
+        run: |
+          bun run lint
+          bun run format:check
+          bun run build
+
+      # Skipping tests for now as there are no tests yet
+      # - name: Run Frontend Tests
+      #   run: bun test
+
+  # 3. Rust Backend Checks
+  backend-rs-qa:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./backend-rs
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend-rs
+      - name: Check
+        run: cargo check
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Format
+        run: cargo fmt --check
+      - name: Test
+        run: cargo test
+
+  # 4. Infrastructure & Container Validation
+  infra-and-security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install kustomize
+        # The upstream `install_kustomize.sh` install script's tarball-glob
+        # logic broke recently (`tar (child): ./kustomize_v*_linux_amd64.tar.gz:
+        # Cannot open: No such file or directory`). Install the binary
+        # directly from the GitHub release instead — kustomize is a single
+        # static Go binary.
+        env:
+          # renovate: depName=kubernetes-sigs/kustomize
+          KUSTOMIZE_VERSION: '5.8.1'
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          curl -fsSL \
+            "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv${KUSTOMIZE_VERSION}/kustomize_v${KUSTOMIZE_VERSION}_linux_amd64.tar.gz" \
+            | tar -xz -C "$tmp"
+          sudo install -m 0755 "$tmp/kustomize" /usr/local/bin/kustomize
+          rm -rf "$tmp"
+          kustomize version
+
+      - name: Validate Kustomize Manifests
+        run: |
+          # Check all overlays
+          # Note: Adjusted path from infra/k8s to k8s based on actual repo structure
+          if [ -d "k8s/overlays" ]; then
+            for d in k8s/overlays/*/; do
+              if [ -d "$d" ]; then
+                echo "Validating $d"
+                kustomize build "$d" > /dev/null
+              fi
+            done
+          else
+            echo "No k8s/overlays directory found, skipping validation"
+          fi
+
+      # NOTE: removed `Set up Docker Buildx` + `Build & Scan OCI Image
+      # (Simulation)` + `Security Scan (Trivy)` steps.
+      #
+      # The stevedores-org org is Nix-only (the broader org enforces a
+      # `no-dockerfiles` invariant — see stevedores-org/ciso-agent). There is no
+      # Dockerfile at the repo root, so docker/build-push-action@v5 failed
+      # every run with "failed to read dockerfile: open Dockerfile: no such
+      # file or directory", which in turn made the Trivy step fail.
+      #
+      # OCI image build + scan for this repo is owned by:
+      #   - build-oci-image.yml  (nix-based build via flake.nix)
+      #   - build-gpu-oci.yml    (CUDA variant)
+      #   - rust-backend-engine-ci.yml `plan-smoke` job (dry-run plan)
+      # Container security scanning belongs in those pipelines, not here.

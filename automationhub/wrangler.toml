@@ -1,0 +1,9 @@
+name = "automationhub"
+main = "src/index.ts"
+compatibility_date = "2025-02-01"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+ISSUER = "https://automation-hub.dockworker.ai"
+TOKEN_TTL_SECONDS = "300"
+CACHE_TTL_SECONDS = "900"

@@ -1,0 +1,29 @@
+name: Install apko CLI
+description: |
+  Installs the apko CLI from the chainguard-dev/apko GitHub release
+  tarball. apko is a single static Go binary; the upstream action
+  `chainguard-dev/setup-apko` doesn't exist as a standalone repo (only
+  `chainguard-dev/actions/apko-build` does), so we install directly.
+
+inputs:
+  version:
+    description: 'apko version to install (without leading v)'
+    required: true
+    default: '1.2.16'
+
+runs:
+  using: composite
+  steps:
+    - name: Install apko CLI
+      shell: bash
+      run: |
+        set -euo pipefail
+        ver="${{ inputs.version }}"
+        tmp="$(mktemp -d)"
+        # The release tarball nests the binary under apko_<ver>_linux_amd64/.
+        curl -fsSL \
+          "https://github.com/chainguard-dev/apko/releases/download/v${ver}/apko_${ver}_linux_amd64.tar.gz" \
+          | tar -xz -C "$tmp"
+        sudo install -m 0755 "$tmp/apko_${ver}_linux_amd64/apko" /usr/local/bin/apko
+        rm -rf "$tmp"
+        apko version

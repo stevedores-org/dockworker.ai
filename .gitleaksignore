@@ -1,0 +1,6 @@
+# ciso-agent #12 — false positives (docs + removed test fixture)
+# Disposition: test-key.pem deleted (tests generate ephemeral openssl keys);
+# github-app-auth.md no longer embeds PEM blocks (file-path references only).
+backend-rs/tests/fixtures/test-key.pem:private-key:1
+rust-backend/docs/github-app-auth.md:private-key:34
+rust-backend/docs/github-app-auth.md:private-key:175

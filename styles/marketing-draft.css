@@ -1,0 +1,56 @@
+@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@300;400;500;600;700&display=swap');
+
+@theme {
+  --font-sans: 'Plus Jakarta Sans', 'Inter', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+  --color-dock-bg: #020617;
+  --color-dock-steel: #1e293b;
+  --color-dock-orange: #f97316;
+  --color-dock-teal: #0d9488;
+  --color-dock-cyan: #06b6d4;
+  --color-dock-grid: rgba(255, 255, 255, 0.02);
+}
+
+@utility grid-bg {
+  background-image:
+    linear-gradient(var(--color-dock-grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--color-dock-grid) 1px, transparent 1px);
+  background-size: 40px 40px;
+}
+
+@utility dot-bg {
+  background-image: radial-gradient(rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+@utility glass-panel {
+  backdrop-filter: blur(16px);
+  background-color: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+@utility glass-panel-hover {
+  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+@utility stripe-warning {
+  background: repeating-linear-gradient(
+    45deg,
+    rgba(249, 115, 22, 0.4),
+    rgba(249, 115, 22, 0.4) 10px,
+    rgba(2, 6, 23, 0.4) 10px,
+    rgba(2, 6, 23, 0.4) 20px
+  );
+}
+
+/* Scoped to marketing surface so /app dashboard keeps its own chrome */
+.marketing-surface {
+  background-color: var(--color-dock-bg);
+  color: #f1f5f9;
+  font-family: var(--font-sans);
+}
+
+.marketing-surface .mono {
+  font-family: var(--font-mono);
+}
