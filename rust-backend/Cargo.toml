@@ -32,7 +32,7 @@ bollard = "0.18"
 
 # GitHub
 octocrab = "0.41"
-jsonwebtoken = "9.3"
+jsonwebtoken = "10.3"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 
 # Observability
